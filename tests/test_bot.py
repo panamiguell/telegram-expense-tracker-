@@ -117,7 +117,7 @@ def _update(texto, user_id=42):
     msg = MagicMock()
     msg.text = texto
     msg.reply_text = AsyncMock()
-    return SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=user_id),
+    return SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=user_id, first_name="Miguel"),
                            effective_chat=SimpleNamespace(id=1), callback_query=None)
 
 
@@ -133,6 +133,7 @@ def test_on_text_registra_y_responde():
     asyncio.run(bot.on_text(upd, ctx))
 
     hoja.registrar.assert_called_once()
+    assert hoja.registrar.call_args.args[3] == "Miguel"
     texto = upd.message.reply_text.call_args.args[0]
     assert "$25.000" in texto and "Comida fuera" in texto and "⚠️" not in texto
     assert g.id in ctx.bot_data["gastos"]
@@ -168,3 +169,17 @@ def test_callback_cambiar_categoria_registra_correccion():
     hoja.registrar_correccion.assert_called_once()
     assert ctx.bot_data["correcciones"] == [("Taxi", "Vehículo")]
     assert "Vehículo" in q.edit_message_text.call_args.args[0]
+
+
+def test_encabezados_viejos_se_extienden():
+    from sheets import ENCABEZADOS_GASTOS, HojaGastos
+    ws = MagicMock()
+    ws.row_values.return_value = ENCABEZADOS_GASTOS[:-1]
+    ws.col_count = len(ENCABEZADOS_GASTOS) - 1
+    libro = MagicMock()
+    libro.worksheet.return_value = ws
+    hoja = HojaGastos.__new__(HojaGastos)
+    hoja._libro = libro
+    hoja._pestana("Gastos", ENCABEZADOS_GASTOS)
+    ws.add_cols.assert_called_once_with(1)
+    ws.update.assert_called_once_with(range_name="A1", values=[ENCABEZADOS_GASTOS])

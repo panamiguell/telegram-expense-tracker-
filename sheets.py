@@ -14,7 +14,7 @@ HOJA_GASTOS = "Gastos"
 HOJA_CORRECCIONES = "Correcciones"
 
 ENCABEZADOS_GASTOS = ["ID", "Registrado", "Fecha", "Monto", "Descripción",
-                      "Categoría", "Confianza", "Mensaje original"]
+                      "Categoría", "Confianza", "Mensaje original", "Registrado por"]
 ENCABEZADOS_CORRECCIONES = ["Fecha", "Descripción", "Categoría modelo", "Categoría correcta"]
 
 COL_CATEGORIA = ENCABEZADOS_GASTOS.index("Categoría") + 1
@@ -36,14 +36,21 @@ class HojaGastos:
         except gspread.WorksheetNotFound:
             ws = self._libro.add_worksheet(title=titulo, rows=1000, cols=len(encabezados))
             logger.info("Pestaña '%s' creada", titulo)
-        if not any(ws.row_values(1)):
+        actuales = ws.row_values(1)
+        if not any(actuales):
             ws.update(range_name="A1", values=[encabezados])
             ws.freeze(rows=1)
+        elif actuales != encabezados and encabezados[: len(actuales)] == actuales:
+            # Hoja de una versión anterior: agrega las columnas nuevas al final.
+            if ws.col_count < len(encabezados):
+                ws.add_cols(len(encabezados) - ws.col_count)
+            ws.update(range_name="A1", values=[encabezados])
+            logger.info("Encabezados de '%s' actualizados", titulo)
         return ws
 
     # --- Gastos -----------------------------------------------------------
 
-    def registrar(self, gastos: list[Gasto], mensaje: str, ahora: datetime) -> None:
+    def registrar(self, gastos: list[Gasto], mensaje: str, ahora: datetime, usuario: str = "") -> None:
         filas = [
             [
                 g.id,
@@ -54,6 +61,7 @@ class HojaGastos:
                 g.categoria,
                 round(g.confianza, 2),
                 sanitize_cell(mensaje),
+                sanitize_cell(usuario),
             ]
             for g in gastos
         ]

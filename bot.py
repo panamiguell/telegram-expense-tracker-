@@ -124,7 +124,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     try:
-        await asyncio.to_thread(hoja.registrar, gastos, texto, datetime.now(s.tz))
+        usuario = update.effective_user.first_name or str(update.effective_user.id)
+        await asyncio.to_thread(hoja.registrar, gastos, texto, datetime.now(s.tz), usuario)
     except Exception:
         logger.exception("Error escribiendo en Google Sheets")
         resumen = ", ".join(f"{g.descripcion} {format_cop(g.monto)}" for g in gastos)
