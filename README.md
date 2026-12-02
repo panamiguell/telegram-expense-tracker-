@@ -88,6 +88,8 @@ python bot.py
 
 ## Dejarlo corriendo 24/7
 
+**Guía paso a paso para Oracle Cloud Always Free (gratis):** [`deploy/ORACLE.md`](deploy/ORACLE.md). Incluye un script (`deploy/subir.ps1`) que sube e instala el bot con un solo comando desde Windows.
+
 El bot usa *polling*: él le pregunta a Telegram si hay mensajes nuevos, así que **no necesita URL pública ni abrir puertos**. Basta con que el proceso esté encendido en algún lado:
 
 - **Tu PC:** sirve para probar, pero solo funciona mientras el PC esté prendido.
