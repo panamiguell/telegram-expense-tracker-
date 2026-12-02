@@ -32,6 +32,7 @@ logger = logging.getLogger("gastos_bot")
 
 MAX_CACHE = 500          # gastos recientes en memoria (para reescribir mensajes)
 MAX_CORRECCIONES = 40    # correcciones que se pasan al modelo como ejemplos
+MAX_LARGO_MENSAJE = 500  # caracteres; acota el costo por mensaje
 
 
 # --- Helpers de presentación ---------------------------------------------
@@ -105,13 +106,22 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     texto = update.message.text.strip()
+    if len(texto) > MAX_LARGO_MENSAJE:
+        await update.message.reply_text(
+            f"El mensaje es muy largo (máx. {MAX_LARGO_MENSAJE} caracteres). Envía los gastos en mensajes más cortos."
+        )
+        return
+
+    # Usamos la hora en que TÚ enviaste el mensaje, no la hora en que el bot lo procesa:
+    # si el bot estaba apagado, «hoy» y «ayer» se calculan respecto al envío.
+    enviado = update.message.date.astimezone(s.tz)
     clasificador: Clasificador = context.bot_data["clasificador"]
     hoja: HojaGastos = context.bot_data["hoja"]
 
     await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
 
     try:
-        gastos = await clasificador.extraer(texto, context.bot_data["correcciones"])
+        gastos = await clasificador.extraer(texto, context.bot_data["correcciones"], ahora=enviado)
     except Exception:
         logger.exception("Error llamando al modelo")
         await update.message.reply_text("😕 No pude procesar el mensaje (error con el modelo). Intenta de nuevo.")
@@ -125,7 +135,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     try:
         usuario = update.effective_user.first_name or str(update.effective_user.id)
-        await asyncio.to_thread(hoja.registrar, gastos, texto, datetime.now(s.tz), usuario)
+        await asyncio.to_thread(hoja.registrar, gastos, texto, enviado, usuario)
     except Exception:
         logger.exception("Error escribiendo en Google Sheets")
         resumen = ", ".join(f"{g.descripcion} {format_cop(g.monto)}" for g in gastos)

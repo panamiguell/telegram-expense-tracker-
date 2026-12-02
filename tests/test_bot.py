@@ -116,6 +116,7 @@ def _contexto(hoja, clasificador, s):
 def _update(texto, user_id=42):
     msg = MagicMock()
     msg.text = texto
+    msg.date = datetime(2026, 12, 1, 17, 0, tzinfo=ZoneInfo("UTC"))  # 12:00 en Bogotá
     msg.reply_text = AsyncMock()
     return SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=user_id, first_name="Miguel"),
                            effective_chat=SimpleNamespace(id=1), callback_query=None)
@@ -134,6 +135,8 @@ def test_on_text_registra_y_responde():
 
     hoja.registrar.assert_called_once()
     assert hoja.registrar.call_args.args[3] == "Miguel"
+    ahora = clasificador.extraer.call_args.kwargs["ahora"]
+    assert ahora.date() == date(2026, 12, 1) and ahora.hour == 12  # hora de envío, en Bogotá
     texto = upd.message.reply_text.call_args.args[0]
     assert "$25.000" in texto and "Comida fuera" in texto and "⚠️" not in texto
     assert g.id in ctx.bot_data["gastos"]
@@ -183,3 +186,14 @@ def test_encabezados_viejos_se_extienden():
     hoja._pestana("Gastos", ENCABEZADOS_GASTOS)
     ws.add_cols.assert_called_once_with(1)
     ws.update.assert_called_once_with(range_name="A1", values=[ENCABEZADOS_GASTOS])
+
+
+def test_on_text_rechaza_mensajes_largos():
+    import bot
+    hoja = _hoja_falsa()
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock()
+    upd = _update("x" * 600)
+    asyncio.run(bot.on_text(upd, _contexto(hoja, clasificador, _settings())))
+    clasificador.extraer.assert_not_called()
+    assert "muy largo" in upd.message.reply_text.call_args.args[0]
