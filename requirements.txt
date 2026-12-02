@@ -1,0 +1,4 @@
+python-telegram-bot>=21.0,<23
+anthropic>=0.40
+gspread>=6.0,<7
+python-dotenv>=1.0

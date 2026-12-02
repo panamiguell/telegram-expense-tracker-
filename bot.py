@@ -1,0 +1,255 @@
+"""Bot de Telegram que registra gastos en Google Sheets.
+
+Escribe en lenguaje natural ("almuerzo 25 mil", "ayer taxi 18k y tinto 4.500")
+y el bot guarda fecha, monto, descripción y categoría.
+
+Ejecutar:  python bot.py
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import replace
+from datetime import datetime
+
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from config import CATEGORIAS, Settings
+from llm import Clasificador
+from models import Gasto, format_cop, format_fecha
+from sheets import HojaGastos
+
+logger = logging.getLogger("gastos_bot")
+
+MAX_CACHE = 500          # gastos recientes en memoria (para reescribir mensajes)
+MAX_CORRECCIONES = 40    # correcciones que se pasan al modelo como ejemplos
+
+
+# --- Helpers de presentación ---------------------------------------------
+
+def texto_gasto(g: Gasto, umbral: float) -> str:
+    alerta = "  ⚠️ revisa la categoría" if g.confianza < umbral else ""
+    return (
+        f"✅ {format_cop(g.monto)} · {g.descripcion}\n"
+        f"📁 {g.categoria}{alerta}\n"
+        f"📅 {format_fecha(g.fecha)}"
+    )
+
+
+def teclado_gasto(gid: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("✏️ Cambiar categoría", callback_data=f"chg:{gid}"),
+        InlineKeyboardButton("🗑️ Borrar", callback_data=f"del:{gid}"),
+    ]])
+
+
+def teclado_categorias(gid: str, categorias: list[str]) -> InlineKeyboardMarkup:
+    botones = [InlineKeyboardButton(c, callback_data=f"cat:{gid}:{i}") for i, c in enumerate(categorias)]
+    filas = [botones[i:i + 2] for i in range(0, len(botones), 2)]
+    filas.append([InlineKeyboardButton("↩️ Cancelar", callback_data=f"back:{gid}")])
+    return InlineKeyboardMarkup(filas)
+
+
+def autorizado(update: Update, s: Settings) -> bool:
+    user = update.effective_user
+    return user is not None and user.id in s.allowed_user_ids
+
+
+# --- Comandos --------------------------------------------------------------
+
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    s: Settings = context.bot_data["settings"]
+    uid = update.effective_user.id
+    if autorizado(update, s):
+        await update.message.reply_text(
+            "¡Listo! Escríbeme tus gastos en lenguaje natural, por ejemplo:\n"
+            "• almuerzo 25 mil\n• ayer taxi 18k y tinto 4.500\n• mercado D1 87.300\n\n"
+            "/categorias para ver las categorías."
+        )
+    else:
+        await update.message.reply_text(
+            f"Tu ID de Telegram es: {uid}\n\n"
+            "Ponlo en ALLOWED_USER_IDS del archivo .env y reinicia el bot."
+        )
+
+
+async def cmd_categorias(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    lineas = [f"• {c}: {d}" for c, d in CATEGORIAS.items()]
+    await update.message.reply_text("Categorías:\n\n" + "\n".join(lineas))
+
+
+async def cmd_ayuda(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        "Mándame un mensaje con el gasto y el monto. Acepto «25 mil», «25k», «25.000», "
+        "«95 lucas», «1.2 palos», y fechas como «ayer», «antier» o «el sábado».\n\n"
+        "Con los botones puedes cambiar la categoría o borrar el registro. "
+        "Cuando corriges una categoría, la tengo en cuenta para la próxima vez."
+    )
+
+
+# --- Mensajes de texto -------------------------------------------------------
+
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    s: Settings = context.bot_data["settings"]
+    if not autorizado(update, s):
+        await update.message.reply_text("No autorizado. Usa /start para ver tu ID.")
+        return
+
+    texto = update.message.text.strip()
+    clasificador: Clasificador = context.bot_data["clasificador"]
+    hoja: HojaGastos = context.bot_data["hoja"]
+
+    await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
+
+    try:
+        gastos = await clasificador.extraer(texto, context.bot_data["correcciones"])
+    except Exception:
+        logger.exception("Error llamando al modelo")
+        await update.message.reply_text("😕 No pude procesar el mensaje (error con el modelo). Intenta de nuevo.")
+        return
+
+    if not gastos:
+        await update.message.reply_text(
+            "No identifiqué ningún gasto. Prueba algo como «almuerzo 25 mil» o «ayer taxi 18k»."
+        )
+        return
+
+    try:
+        await asyncio.to_thread(hoja.registrar, gastos, texto, datetime.now(s.tz))
+    except Exception:
+        logger.exception("Error escribiendo en Google Sheets")
+        resumen = ", ".join(f"{g.descripcion} {format_cop(g.monto)}" for g in gastos)
+        await update.message.reply_text(
+            f"Entendí: {resumen}\n…pero no pude guardarlo en Google Sheets. Revisa la conexión y reenvía el mensaje."
+        )
+        return
+
+    cache: dict[str, Gasto] = context.bot_data["gastos"]
+    for g in gastos:
+        cache[g.id] = g
+        while len(cache) > MAX_CACHE:
+            cache.pop(next(iter(cache)))
+        await update.message.reply_text(texto_gasto(g, s.umbral_confianza), reply_markup=teclado_gasto(g.id))
+
+
+# --- Botones -----------------------------------------------------------------
+
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    s: Settings = context.bot_data["settings"]
+    q = update.callback_query
+    if not autorizado(update, s):
+        await q.answer("No autorizado", show_alert=True)
+        return
+
+    hoja: HojaGastos = context.bot_data["hoja"]
+    cache: dict[str, Gasto] = context.bot_data["gastos"]
+    accion, gid, *resto = q.data.split(":")
+
+    if accion == "chg":
+        await q.answer()
+        await q.edit_message_reply_markup(teclado_categorias(gid, s.categorias))
+
+    elif accion == "back":
+        await q.answer()
+        await q.edit_message_reply_markup(teclado_gasto(gid))
+
+    elif accion == "cat":
+        nueva = s.categorias[int(resto[0])]
+        resultado = await asyncio.to_thread(hoja.actualizar_categoria, gid, nueva)
+        if resultado is None:
+            await q.answer("No encontré ese gasto en la hoja (¿lo borraste?).", show_alert=True)
+            return
+        descripcion, anterior = resultado
+        if anterior and anterior != nueva:
+            await asyncio.to_thread(hoja.registrar_correccion, descripcion, anterior, nueva, datetime.now(s.tz))
+            correcciones: list[tuple[str, str]] = context.bot_data["correcciones"]
+            correcciones.append((descripcion, nueva))
+            del correcciones[:-MAX_CORRECCIONES]
+
+        g = cache.get(gid)
+        if g is not None:
+            g = replace(g, categoria=nueva, confianza=1.0)
+            cache[gid] = g
+            texto = texto_gasto(g, s.umbral_confianza)
+        else:
+            texto = f"✅ {descripcion}\n📁 {nueva}"
+        await q.answer("Categoría actualizada")
+        await q.edit_message_text(texto, reply_markup=teclado_gasto(gid))
+
+    elif accion == "del":
+        ok = await asyncio.to_thread(hoja.borrar, gid)
+        cache.pop(gid, None)
+        if ok:
+            primera_linea = (q.message.text or "").splitlines()[0].lstrip("✅ ").strip()
+            await q.answer("Borrado")
+            await q.edit_message_text(f"🗑️ Borrado: {primera_linea}")
+        else:
+            await q.answer("Ese gasto ya no está en la hoja.", show_alert=True)
+            await q.edit_message_reply_markup(None)
+
+    else:
+        await q.answer()
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.error("Error no controlado", exc_info=context.error)
+
+
+async def post_init(app: Application) -> None:
+    await app.bot.set_my_commands([
+        BotCommand("start", "Iniciar / ver mi ID"),
+        BotCommand("categorias", "Ver categorías"),
+        BotCommand("ayuda", "Cómo escribir los gastos"),
+    ])
+
+
+# --- Main --------------------------------------------------------------------
+
+def build_app(s: Settings, hoja: HojaGastos, clasificador: Clasificador) -> Application:
+    app = Application.builder().token(s.telegram_token).post_init(post_init).build()
+    app.bot_data.update(
+        settings=s,
+        hoja=hoja,
+        clasificador=clasificador,
+        correcciones=hoja.cargar_correcciones(MAX_CORRECCIONES),
+        gastos={},
+    )
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("categorias", cmd_categorias))
+    app.add_handler(CommandHandler("ayuda", cmd_ayuda))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_error_handler(on_error)
+    return app
+
+
+def main() -> None:
+    logging.basicConfig(
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        level=logging.INFO,
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    s = Settings.from_env()
+    if not s.allowed_user_ids:
+        logger.warning("ALLOWED_USER_IDS está vacío: el bot solo responderá /start con tu ID.")
+
+    hoja = HojaGastos(s.google_credentials_file, s.google_sheet_id)
+    clasificador = Clasificador(s.anthropic_api_key, s.anthropic_model, CATEGORIAS, s.tz)
+    app = build_app(s, hoja, clasificador)
+
+    logger.info("Bot iniciado. Ctrl+C para detener.")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()

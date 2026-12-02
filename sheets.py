@@ -1,0 +1,96 @@
+"""Lectura y escritura de gastos en Google Sheets (gspread + cuenta de servicio)."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+import gspread
+
+from models import Gasto, sanitize_cell
+
+logger = logging.getLogger(__name__)
+
+HOJA_GASTOS = "Gastos"
+HOJA_CORRECCIONES = "Correcciones"
+
+ENCABEZADOS_GASTOS = ["ID", "Registrado", "Fecha", "Monto", "Descripción",
+                      "Categoría", "Confianza", "Mensaje original"]
+ENCABEZADOS_CORRECCIONES = ["Fecha", "Descripción", "Categoría modelo", "Categoría correcta"]
+
+COL_CATEGORIA = ENCABEZADOS_GASTOS.index("Categoría") + 1
+COL_DESCRIPCION = ENCABEZADOS_GASTOS.index("Descripción") + 1
+
+
+class HojaGastos:
+    """Envoltura sobre el Google Sheet. Crea las pestañas si no existen."""
+
+    def __init__(self, credentials_file: str, sheet_id: str) -> None:
+        gc = gspread.service_account(filename=credentials_file)
+        self._libro = gc.open_by_key(sheet_id)
+        self.gastos = self._pestana(HOJA_GASTOS, ENCABEZADOS_GASTOS)
+        self.correcciones = self._pestana(HOJA_CORRECCIONES, ENCABEZADOS_CORRECCIONES)
+
+    def _pestana(self, titulo: str, encabezados: list[str]) -> gspread.Worksheet:
+        try:
+            ws = self._libro.worksheet(titulo)
+        except gspread.WorksheetNotFound:
+            ws = self._libro.add_worksheet(title=titulo, rows=1000, cols=len(encabezados))
+            logger.info("Pestaña '%s' creada", titulo)
+        if not any(ws.row_values(1)):
+            ws.update(range_name="A1", values=[encabezados])
+            ws.freeze(rows=1)
+        return ws
+
+    # --- Gastos -----------------------------------------------------------
+
+    def registrar(self, gastos: list[Gasto], mensaje: str, ahora: datetime) -> None:
+        filas = [
+            [
+                g.id,
+                ahora.strftime("%Y-%m-%d %H:%M:%S"),
+                g.fecha.isoformat(),
+                g.monto,
+                sanitize_cell(g.descripcion),
+                g.categoria,
+                round(g.confianza, 2),
+                sanitize_cell(mensaje),
+            ]
+            for g in gastos
+        ]
+        self.gastos.append_rows(filas, value_input_option="USER_ENTERED", table_range="A1")
+
+    def _fila_de(self, gasto_id: str) -> int | None:
+        celda = self.gastos.find(gasto_id, in_column=1)
+        return celda.row if celda else None
+
+    def actualizar_categoria(self, gasto_id: str, nueva: str) -> tuple[str, str] | None:
+        """Cambia la categoría. Devuelve (descripción, categoría anterior) o None si no existe."""
+        fila = self._fila_de(gasto_id)
+        if fila is None:
+            return None
+        valores = self.gastos.row_values(fila)
+        descripcion = valores[COL_DESCRIPCION - 1] if len(valores) >= COL_DESCRIPCION else ""
+        anterior = valores[COL_CATEGORIA - 1] if len(valores) >= COL_CATEGORIA else ""
+        self.gastos.update_cell(fila, COL_CATEGORIA, nueva)
+        return descripcion, anterior
+
+    def borrar(self, gasto_id: str) -> bool:
+        fila = self._fila_de(gasto_id)
+        if fila is None:
+            return False
+        self.gastos.delete_rows(fila)
+        return True
+
+    # --- Correcciones (memoria para el modelo) ------------------------------
+
+    def registrar_correccion(self, descripcion: str, anterior: str, nueva: str, ahora: datetime) -> None:
+        self.correcciones.append_row(
+            [ahora.strftime("%Y-%m-%d %H:%M:%S"), sanitize_cell(descripcion), anterior, nueva],
+            value_input_option="USER_ENTERED",
+            table_range="A1",
+        )
+
+    def cargar_correcciones(self, limite: int = 40) -> list[tuple[str, str]]:
+        """Últimas correcciones como (descripción, categoría correcta)."""
+        filas = self.correcciones.get_all_values()[1:]
+        return [(f[1], f[3]) for f in filas[-limite:] if len(f) >= 4 and f[1] and f[3]]

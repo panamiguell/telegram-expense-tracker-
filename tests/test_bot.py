@@ -1,0 +1,170 @@
+"""Pruebas sin red: el modelo, Google Sheets y Telegram se simulan."""
+from __future__ import annotations
+
+import asyncio
+import sys
+from datetime import date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from config import CATEGORIAS, Settings  # noqa: E402
+from llm import Clasificador, construir_system_prompt  # noqa: E402
+from models import Gasto, format_cop, format_fecha, sanitize_cell  # noqa: E402
+
+TZ = ZoneInfo("America/Bogota")
+HOY = date(2026, 12, 1)
+
+
+# --- models ------------------------------------------------------------------
+
+def test_formatos():
+    assert format_cop(25000) == "$25.000"
+    assert format_cop(1200000) == "$1.200.000"
+    assert format_fecha(HOY) == "1 dic 2026"
+    assert sanitize_cell("=SUM(A1)") == "'=SUM(A1)"
+    assert sanitize_cell("Almuerzo") == "Almuerzo"
+
+
+def test_gasto_valido():
+    g = Gasto.from_llm({"fecha": "2026-11-30", "monto": 18000, "descripcion": "Taxi",
+                        "categoria": "Transporte", "confianza": 0.95}, CATEGORIAS, HOY)
+    assert g.fecha == date(2026, 11, 30) and g.monto == 18000 and g.categoria == "Transporte"
+    assert len(g.id) == 8
+
+
+def test_gasto_categoria_invalida_y_fecha_mala():
+    g = Gasto.from_llm({"fecha": "ayer", "monto": "4500", "descripcion": "",
+                        "categoria": "Inventada", "confianza": 0.9}, CATEGORIAS, HOY)
+    assert g.categoria == "Otros" and g.confianza <= 0.5
+    assert g.fecha == HOY and g.descripcion == "Sin descripción"
+
+
+def test_gasto_monto_invalido():
+    with pytest.raises(ValueError):
+        Gasto.from_llm({"fecha": "2026-12-01", "monto": 0, "descripcion": "x",
+                        "categoria": "Otros", "confianza": 1}, CATEGORIAS, HOY)
+
+
+# --- llm -----------------------------------------------------------------------
+
+def test_prompt_incluye_fecha_categorias_y_correcciones():
+    p = construir_system_prompt(HOY, CATEGORIAS, [("Rappi mercado", "Mercado")])
+    assert "martes 1 de diciembre de 2026" in p
+    assert "2026-11-30" in p  # ejemplo de "ayer"
+    assert "- Vehículo:" in p
+    assert '"Rappi mercado" → Mercado' in p
+
+
+def _cliente_falso(gastos):
+    bloque = SimpleNamespace(type="tool_use", input={"gastos": gastos})
+    client = MagicMock()
+    client.messages.create = AsyncMock(return_value=SimpleNamespace(content=[bloque]))
+    return client
+
+
+def test_clasificador_extrae_y_descarta_invalidos():
+    client = _cliente_falso([
+        {"fecha": "2026-11-30", "monto": 18000, "descripcion": "Taxi", "categoria": "Transporte", "confianza": 0.95},
+        {"fecha": "2026-11-30", "monto": -1, "descripcion": "Malo", "categoria": "Otros", "confianza": 0.5},
+    ])
+    c = Clasificador("k", "claude-haiku-5-5", CATEGORIAS, TZ, client=client)
+    gastos = asyncio.run(c.extraer("ayer taxi 18k", ahora=datetime(2026, 12, 1, 23, 0, tzinfo=TZ)))
+    assert [g.descripcion for g in gastos] == ["Taxi"]
+
+    kwargs = client.messages.create.call_args.kwargs
+    assert kwargs["tool_choice"] == {"type": "tool", "name": "registrar_gastos"}
+    enum = kwargs["tools"][0]["input_schema"]["properties"]["gastos"]["items"]["properties"]["categoria"]["enum"]
+    assert enum == list(CATEGORIAS)
+
+
+# --- bot -----------------------------------------------------------------------
+
+def _settings(ids=frozenset({42})):
+    return Settings(telegram_token="123:ABC", anthropic_api_key="k", anthropic_model="m",
+                    google_sheet_id="s", google_credentials_file="c.json",
+                    allowed_user_ids=ids, tz=TZ, umbral_confianza=0.7)
+
+
+def _hoja_falsa():
+    hoja = MagicMock()
+    hoja.cargar_correcciones.return_value = []
+    hoja.actualizar_categoria.return_value = ("Taxi", "Transporte")
+    return hoja
+
+
+def test_build_app_registra_handlers():
+    import bot
+    app = bot.build_app(_settings(), _hoja_falsa(), MagicMock())
+    assert len(app.handlers[0]) == 5
+    assert app.bot_data["correcciones"] == []
+
+
+def _contexto(hoja, clasificador, s):
+    ctx = MagicMock()
+    ctx.bot_data = {"settings": s, "hoja": hoja, "clasificador": clasificador,
+                    "correcciones": [], "gastos": {}}
+    ctx.bot.send_chat_action = AsyncMock()
+    return ctx
+
+
+def _update(texto, user_id=42):
+    msg = MagicMock()
+    msg.text = texto
+    msg.reply_text = AsyncMock()
+    return SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=user_id),
+                           effective_chat=SimpleNamespace(id=1), callback_query=None)
+
+
+def test_on_text_registra_y_responde():
+    import bot
+    hoja = _hoja_falsa()
+    g = Gasto(fecha=HOY, monto=25000, descripcion="Almuerzo", categoria="Comida fuera", confianza=0.95)
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock(return_value=[g])
+    upd = _update("almuerzo 25 mil")
+    ctx = _contexto(hoja, clasificador, _settings())
+
+    asyncio.run(bot.on_text(upd, ctx))
+
+    hoja.registrar.assert_called_once()
+    texto = upd.message.reply_text.call_args.args[0]
+    assert "$25.000" in texto and "Comida fuera" in texto and "⚠️" not in texto
+    assert g.id in ctx.bot_data["gastos"]
+
+
+def test_on_text_no_autorizado():
+    import bot
+    hoja = _hoja_falsa()
+    upd = _update("almuerzo 25 mil", user_id=999)
+    asyncio.run(bot.on_text(upd, _contexto(hoja, MagicMock(), _settings())))
+    hoja.registrar.assert_not_called()
+    assert "No autorizado" in upd.message.reply_text.call_args.args[0]
+
+
+def test_callback_cambiar_categoria_registra_correccion():
+    import bot
+    hoja = _hoja_falsa()
+    s = _settings()
+    g = Gasto(fecha=HOY, monto=18000, descripcion="Taxi", categoria="Transporte", confianza=0.6, id="abcd1234")
+    ctx = _contexto(hoja, MagicMock(), s)
+    ctx.bot_data["gastos"][g.id] = g
+
+    idx = s.categorias.index("Vehículo")
+    q = MagicMock()
+    q.data = f"cat:{g.id}:{idx}"
+    q.answer = AsyncMock()
+    q.edit_message_text = AsyncMock()
+    upd = SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=42))
+
+    asyncio.run(bot.on_callback(upd, ctx))
+
+    hoja.actualizar_categoria.assert_called_once_with(g.id, "Vehículo")
+    hoja.registrar_correccion.assert_called_once()
+    assert ctx.bot_data["correcciones"] == [("Taxi", "Vehículo")]
+    assert "Vehículo" in q.edit_message_text.call_args.args[0]
