@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# El .env junto a este archivo tiene prioridad sobre variables de entorno del sistema
+# (evita que una ANTHROPIC_API_KEY vieja de Windows tape la del proyecto).
+load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 
 # Categoría -> descripción que ve el modelo para decidir.
 # Edita, agrega o quita categorías aquí; el bot se adapta solo.
