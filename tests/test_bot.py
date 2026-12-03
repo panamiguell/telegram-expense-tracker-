@@ -239,3 +239,37 @@ def test_on_text_guarda_mensaje_id():
     clasificador.extraer = AsyncMock(return_value=[_g("Almuerzo", 25000)])
     asyncio.run(bot.on_text(_update("almuerzo 25 mil"), _contexto(hoja, clasificador, _settings())))
     assert hoja.registrar.call_args.args[4] == "1:77"
+
+
+def _query(data, error_al_responder=False):
+    from telegram.error import BadRequest
+    q = MagicMock()
+    q.data = data
+    q.message.text = "✅ $135.000 · Ropa\n📁 Otros\n📅 3 dic 2026"
+    q.answer = AsyncMock(side_effect=BadRequest("Query is too old") if error_al_responder else None)
+    q.edit_message_text = AsyncMock()
+    q.edit_message_reply_markup = AsyncMock()
+    return q
+
+
+def test_borrar_con_clic_vencido_no_falla():
+    import bot
+    hoja = _hoja_falsa()
+    hoja.borrar.return_value = True
+    q = _query("del:abcd1234", error_al_responder=True)
+    upd = SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=42))
+    asyncio.run(bot.on_callback(upd, _contexto(hoja, MagicMock(), _settings())))  # no debe lanzar
+    hoja.borrar.assert_called_once_with("abcd1234")
+    assert "Borrado" in q.edit_message_text.call_args.args[0]
+
+
+def test_responde_el_clic_antes_de_ir_a_sheets():
+    import bot
+    orden = []
+    hoja = _hoja_falsa()
+    hoja.borrar.side_effect = lambda gid: orden.append("sheets") or True
+    q = _query("del:abcd1234")
+    q.answer = AsyncMock(side_effect=lambda *a, **k: orden.append("answer"))
+    upd = SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=42))
+    asyncio.run(bot.on_callback(upd, _contexto(hoja, MagicMock(), _settings())))
+    assert orden == ["answer", "sheets"]

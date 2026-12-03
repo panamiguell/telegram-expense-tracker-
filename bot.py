@@ -14,6 +14,7 @@ from datetime import datetime
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -163,30 +164,44 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 # --- Botones -----------------------------------------------------------------
 
+async def _seguro(coro) -> None:
+    """Ejecuta una llamada a Telegram ignorando errores inofensivos.
+
+    - «Query is too old»: el clic se hizo hace rato (p. ej. con el bot apagado).
+    - «Message is not modified»: el mensaje ya tenía ese contenido.
+    """
+    try:
+        await coro
+    except BadRequest as exc:
+        logger.info("Telegram ignoró la acción: %s", exc)
+
+
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     s: Settings = context.bot_data["settings"]
     q = update.callback_query
     if not autorizado(update, s):
-        await q.answer("No autorizado", show_alert=True)
+        await _seguro(q.answer("No autorizado", show_alert=True))
         return
+
+    # Telegram exige responder el clic en pocos segundos: lo hacemos ANTES de ir a Google Sheets.
+    await _seguro(q.answer())
 
     hoja: HojaGastos = context.bot_data["hoja"]
     cache: dict[str, Gasto] = context.bot_data["gastos"]
     accion, gid, *resto = q.data.split(":")
 
     if accion == "chg":
-        await q.answer()
-        await q.edit_message_reply_markup(teclado_categorias(gid, s.categorias))
+        await _seguro(q.edit_message_reply_markup(teclado_categorias(gid, s.categorias)))
 
     elif accion == "back":
-        await q.answer()
-        await q.edit_message_reply_markup(teclado_gasto(gid))
+        await _seguro(q.edit_message_reply_markup(teclado_gasto(gid)))
 
     elif accion == "cat":
         nueva = s.categorias[int(resto[0])]
         resultado = await asyncio.to_thread(hoja.actualizar_categoria, gid, nueva)
         if resultado is None:
-            await q.answer("No encontré ese gasto en la hoja (¿lo borraste?).", show_alert=True)
+            await _seguro(q.edit_message_text(
+                f"{q.message.text}\n\n⚠️ No encontré este gasto en la hoja (¿lo borraste?)."))
             return
         descripcion, anterior = resultado
         if anterior and anterior != nueva:
@@ -202,22 +217,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             texto = texto_gasto(g, s.umbral_confianza)
         else:
             texto = f"✅ {descripcion}\n📁 {nueva}"
-        await q.answer("Categoría actualizada")
-        await q.edit_message_text(texto, reply_markup=teclado_gasto(gid))
+        await _seguro(q.edit_message_text(texto, reply_markup=teclado_gasto(gid)))
 
     elif accion == "del":
         ok = await asyncio.to_thread(hoja.borrar, gid)
         cache.pop(gid, None)
+        primera_linea = (q.message.text or "").splitlines()[0].lstrip("✅ ").strip()
         if ok:
-            primera_linea = (q.message.text or "").splitlines()[0].lstrip("✅ ").strip()
-            await q.answer("Borrado")
-            await q.edit_message_text(f"🗑️ Borrado: {primera_linea}")
+            await _seguro(q.edit_message_text(f"🗑️ Borrado: {primera_linea}"))
         else:
-            await q.answer("Ese gasto ya no está en la hoja.", show_alert=True)
-            await q.edit_message_reply_markup(None)
-
-    else:
-        await q.answer()
+            await _seguro(q.edit_message_text(f"🗑️ {primera_linea} (ya no estaba en la hoja)"))
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
