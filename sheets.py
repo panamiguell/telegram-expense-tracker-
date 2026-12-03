@@ -14,11 +14,13 @@ HOJA_GASTOS = "Gastos"
 HOJA_CORRECCIONES = "Correcciones"
 
 ENCABEZADOS_GASTOS = ["ID", "Registrado", "Fecha", "Monto", "Descripción",
-                      "Categoría", "Confianza", "Mensaje original", "Registrado por"]
+                      "Categoría", "Confianza", "Mensaje original", "Registrado por",
+                      "Mensaje ID"]
 ENCABEZADOS_CORRECCIONES = ["Fecha", "Descripción", "Categoría modelo", "Categoría correcta"]
 
 COL_CATEGORIA = ENCABEZADOS_GASTOS.index("Categoría") + 1
 COL_DESCRIPCION = ENCABEZADOS_GASTOS.index("Descripción") + 1
+COL_MENSAJE_ID = ENCABEZADOS_GASTOS.index("Mensaje ID") + 1
 
 
 class HojaGastos:
@@ -50,7 +52,12 @@ class HojaGastos:
 
     # --- Gastos -----------------------------------------------------------
 
-    def registrar(self, gastos: list[Gasto], mensaje: str, ahora: datetime, usuario: str = "") -> None:
+    def ya_registrado(self, mensaje_id: str) -> bool:
+        """True si ya hay gastos guardados para ese mensaje de Telegram."""
+        return self.gastos.find(mensaje_id, in_column=COL_MENSAJE_ID) is not None
+
+    def registrar(self, gastos: list[Gasto], mensaje: str, ahora: datetime,
+                  usuario: str = "", mensaje_id: str = "") -> None:
         filas = [
             [
                 g.id,
@@ -62,6 +69,7 @@ class HojaGastos:
                 round(g.confianza, 2),
                 sanitize_cell(mensaje),
                 sanitize_cell(usuario),
+                mensaje_id,
             ]
             for g in gastos
         ]

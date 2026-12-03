@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 
-from models import Gasto, fecha_larga
+from models import Gasto, fecha_larga, unificar_si_un_monto
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,10 @@ Reglas:
     asúmelo y baja la confianza a 0.8 o menos.
 - Fecha en formato AAAA-MM-DD. Si no se menciona, usa hoy. "ayer" = hoy − 1, "antier" = hoy − 2,
   un día de la semana ("el sábado") = el más reciente que ya pasó.
-- Un mensaje puede traer varios gastos: crea un elemento por cada uno.
+- Un mensaje puede traer varios gastos, pero SOLO si cada uno tiene su propio monto
+  ("taxi 18k y tinto 4.500" = 2 gastos). Si hay UN solo monto, es UN solo gasto aunque mencione
+  varias cosas o personas: "135000 ropa pau y migue gimnasio" = una compra de ropa de gimnasio.
+  Nunca repitas el mismo monto en varios gastos.
 - descripcion: 2 a 6 palabras, empezando en mayúscula, sin el monto.
 - categoria: exactamente una de la lista. Si dudas, elige la más probable y baja la confianza.
 - confianza: 0 a 1, qué tan seguro estás de la categoría.
@@ -81,6 +84,9 @@ def _ejemplos(hoy: date) -> str:
             {"fecha": h, "monto": 120000, "descripcion": "Gasolina", "categoria": "Vehículo", "confianza": 0.8}]),
         ("veterinario Luna 80 mil", [
             {"fecha": h, "monto": 80000, "descripcion": "Veterinario Luna", "categoria": "Mascotas", "confianza": 0.97}]),
+        ("135000 ropa pau y migue gimnasio", [
+            {"fecha": h, "monto": 135000, "descripcion": "Ropa de gimnasio Pau y Migue",
+             "categoria": "Ropa y cuidado personal", "confianza": 0.9}]),
         ("hola, cómo vas?", []),
     ]
     lineas = []
@@ -159,4 +165,4 @@ class Clasificador:
                 gastos.append(Gasto.from_llm(raw, self._categorias, hoy))
             except (ValueError, TypeError, KeyError) as exc:
                 logger.warning("Gasto descartado %r: %s", raw, exc)
-        return gastos
+        return unificar_si_un_monto(mensaje, gastos)

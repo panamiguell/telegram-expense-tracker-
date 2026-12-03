@@ -118,6 +118,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     clasificador: Clasificador = context.bot_data["clasificador"]
     hoja: HojaGastos = context.bot_data["hoja"]
 
+    # Si Telegram reenvía un mensaje ya procesado (p. ej. el bot se cerró de golpe), no lo duplicamos.
+    mensaje_id = f"{update.effective_chat.id}:{update.message.message_id}"
+    try:
+        if await asyncio.to_thread(hoja.ya_registrado, mensaje_id):
+            logger.info("Mensaje %s ya estaba registrado; se ignora", mensaje_id)
+            return
+    except Exception:
+        logger.exception("No pude verificar duplicados; continúo")
+
     await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
 
     try:
@@ -135,7 +144,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     try:
         usuario = update.effective_user.first_name or str(update.effective_user.id)
-        await asyncio.to_thread(hoja.registrar, gastos, texto, enviado, usuario)
+        await asyncio.to_thread(hoja.registrar, gastos, texto, enviado, usuario, mensaje_id)
     except Exception:
         logger.exception("Error escribiendo en Google Sheets")
         resumen = ", ".join(f"{g.descripcion} {format_cop(g.monto)}" for g in gastos)

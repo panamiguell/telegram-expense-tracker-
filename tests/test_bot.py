@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import CATEGORIAS, Settings  # noqa: E402
 from llm import Clasificador, construir_system_prompt  # noqa: E402
-from models import Gasto, format_cop, format_fecha, sanitize_cell  # noqa: E402
+from models import Gasto, format_cop, format_fecha, sanitize_cell, unificar_si_un_monto  # noqa: E402
 
 TZ = ZoneInfo("America/Bogota")
 HOY = date(2026, 12, 1)
@@ -95,6 +95,7 @@ def _hoja_falsa():
     hoja = MagicMock()
     hoja.cargar_correcciones.return_value = []
     hoja.actualizar_categoria.return_value = ("Taxi", "Transporte")
+    hoja.ya_registrado.return_value = False
     return hoja
 
 
@@ -116,6 +117,7 @@ def _contexto(hoja, clasificador, s):
 def _update(texto, user_id=42):
     msg = MagicMock()
     msg.text = texto
+    msg.message_id = 77
     msg.date = datetime(2026, 12, 1, 17, 0, tzinfo=ZoneInfo("UTC"))  # 12:00 en Bogotá
     msg.reply_text = AsyncMock()
     return SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=user_id, first_name="Miguel"),
@@ -197,3 +199,43 @@ def test_on_text_rechaza_mensajes_largos():
     asyncio.run(bot.on_text(upd, _contexto(hoja, clasificador, _settings())))
     clasificador.extraer.assert_not_called()
     assert "muy largo" in upd.message.reply_text.call_args.args[0]
+
+
+def _g(desc, monto, cat="Otros", conf=0.9):
+    return Gasto(fecha=HOY, monto=monto, descripcion=desc, categoria=cat, confianza=conf)
+
+
+def test_unifica_cuando_hay_un_solo_monto():
+    gastos = [_g("Ropa Pau", 135000, "Ropa y cuidado personal"), _g("Gimnasio Migue", 135000, "Suscripciones")]
+    out = unificar_si_un_monto("135000 ropa pau y migue gimnasio", gastos)
+    assert len(out) == 1
+    assert out[0].monto == 135000 and out[0].categoria == "Ropa y cuidado personal"
+    assert out[0].descripcion == "Ropa Pau + Gimnasio Migue" and out[0].confianza <= 0.6
+
+
+def test_no_unifica_con_varios_montos():
+    gastos = [_g("Taxi", 18000), _g("Tinto", 4500)]
+    assert len(unificar_si_un_monto("ayer taxi 18k y tinto 4.500", gastos)) == 2
+    assert len(unificar_si_un_monto("almuerzo 25 mil", [_g("Almuerzo", 25000)])) == 1
+
+
+def test_on_text_ignora_mensaje_ya_registrado():
+    import bot
+    hoja = _hoja_falsa()
+    hoja.ya_registrado.return_value = True
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock()
+    upd = _update("135000 ropa")
+    asyncio.run(bot.on_text(upd, _contexto(hoja, clasificador, _settings())))
+    hoja.ya_registrado.assert_called_once_with("1:77")
+    clasificador.extraer.assert_not_called()
+    hoja.registrar.assert_not_called()
+
+
+def test_on_text_guarda_mensaje_id():
+    import bot
+    hoja = _hoja_falsa()
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock(return_value=[_g("Almuerzo", 25000)])
+    asyncio.run(bot.on_text(_update("almuerzo 25 mil"), _contexto(hoja, clasificador, _settings())))
+    assert hoja.registrar.call_args.args[4] == "1:77"

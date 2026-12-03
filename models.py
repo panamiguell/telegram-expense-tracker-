@@ -1,9 +1,10 @@
 """Modelo de datos del gasto y utilidades de formato."""
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -83,3 +84,24 @@ def sanitize_cell(texto: str) -> str:
     if texto and texto[0] in "=+-@":
         return "'" + texto
     return texto
+
+
+_NUMERO = re.compile(r"\d[\d.,]*")
+
+
+def unificar_si_un_monto(mensaje: str, gastos: list[Gasto]) -> list[Gasto]:
+    """Red de seguridad: si el mensaje trae un solo número, no puede haber varios gastos.
+
+    El modelo a veces separa «ropa pau y migue gimnasio 135000» en dos gastos de 135.000.
+    Con un único monto escrito, los fusionamos en uno y bajamos la confianza para que
+    el bot marque ⚠️ y el usuario revise la categoría.
+    """
+    if len(gastos) <= 1 or len(_NUMERO.findall(mensaje)) != 1:
+        return gastos
+    primero = gastos[0]
+    partes: list[str] = []
+    for g in gastos:
+        if g.descripcion not in partes:
+            partes.append(g.descripcion)
+    return [replace(primero, descripcion=" + ".join(partes)[:80],
+                    confianza=min(primero.confianza, 0.6))]
