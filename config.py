@@ -21,7 +21,10 @@ CATEGORIAS: dict[str, str] = {
     "Vehículo": "gasolina, peajes, parqueadero, mantenimiento, lavado, SOAT, impuestos del carro",
     "Vivienda": "arriendo, administración, reparaciones, artículos y muebles para el hogar",
     "Servicios": "luz, agua, gas, internet, plan de celular",
-    "Salud": "droguería, medicamentos, citas médicas, medicina prepagada, odontología",
+    "Salud": "salud de PERSONAS: droguería, medicamentos, citas médicas, medicina prepagada, "
+             "odontología (lo de animales va en Mascotas)",
+    "Mascotas": "veterinario, vacunas, medicamentos y desparasitantes para animales, concentrado, "
+                "arena, peluquería y accesorios de mascotas; las mascotas se llaman Choquis y Luna",
     "Suscripciones": "Netflix, Spotify, software, apps, membresías, gimnasio",
     "Entretenimiento": "cine, conciertos, salidas, bares, hobbies, videojuegos",
     "Ropa y cuidado personal": "ropa, zapatos, peluquería, barbería, cosméticos, aseo personal",

@@ -79,6 +79,8 @@ def _ejemplos(hoy: date) -> str:
             {"fecha": h, "monto": 95000, "descripcion": "Internet", "categoria": "Servicios", "confianza": 0.95}]),
         ("gasolina 120", [
             {"fecha": h, "monto": 120000, "descripcion": "Gasolina", "categoria": "Vehículo", "confianza": 0.8}]),
+        ("veterinario Luna 80 mil", [
+            {"fecha": h, "monto": 80000, "descripcion": "Veterinario Luna", "categoria": "Mascotas", "confianza": 0.97}]),
         ("hola, cómo vas?", []),
     ]
     lineas = []
@@ -100,7 +102,7 @@ def construir_system_prompt(
         f"Categorías disponibles:\n{cats}",
     ]
     # Solo usamos ejemplos cuyas categorías existen (por si editas la lista).
-    if {"Comida fuera", "Transporte", "Mercado", "Servicios", "Vehículo"} <= set(categorias):
+    if {"Comida fuera", "Transporte", "Mercado", "Servicios", "Vehículo", "Mascotas"} <= set(categorias):
         partes.append(f"Ejemplos:\n\n{_ejemplos(hoy)}")
     if correcciones:
         lineas = "\n".join(f'- "{d}" → {c}' for d, c in correcciones)
