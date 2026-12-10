@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
@@ -26,7 +26,7 @@ from telegram.ext import (
 
 from config import CATEGORIAS, Settings
 from llm import Clasificador
-from models import Gasto, format_cop, format_fecha
+from models import Gasto, format_cop, format_fecha, parse_monto
 from sheets import HojaGastos
 
 logger = logging.getLogger("gastos_bot")
@@ -34,6 +34,7 @@ logger = logging.getLogger("gastos_bot")
 MAX_CACHE = 500          # gastos recientes en memoria (para reescribir mensajes)
 MAX_CORRECCIONES = 40    # correcciones que se pasan al modelo como ejemplos
 MAX_LARGO_MENSAJE = 500  # caracteres; acota el costo por mensaje
+EDICION_EXPIRA = timedelta(minutes=10)  # tiempo para escribir el monto corregido
 
 
 # --- Helpers de presentación ---------------------------------------------
@@ -48,10 +49,13 @@ def texto_gasto(g: Gasto, umbral: float) -> str:
 
 
 def teclado_gasto(gid: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("✏️ Cambiar categoría", callback_data=f"chg:{gid}"),
-        InlineKeyboardButton("🗑️ Borrar", callback_data=f"del:{gid}"),
-    ]])
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✏️ Cambiar categoría", callback_data=f"chg:{gid}"),
+            InlineKeyboardButton("💲 Cambiar monto", callback_data=f"amt:{gid}"),
+        ],
+        [InlineKeyboardButton("🗑️ Borrar", callback_data=f"del:{gid}")],
+    ])
 
 
 def teclado_categorias(gid: str, categorias: list[str]) -> InlineKeyboardMarkup:
@@ -93,9 +97,59 @@ async def cmd_ayuda(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         "Mándame un mensaje con el gasto y el monto. Acepto «25 mil», «25k», «25.000», "
         "«95 lucas», «1.2 palos», y fechas como «ayer», «antier» o «el sábado».\n\n"
-        "Con los botones puedes cambiar la categoría o borrar el registro. "
+        "Con los botones puedes cambiar la categoría, corregir el monto o borrar el registro. "
         "Cuando corriges una categoría, la tengo en cuenta para la próxima vez."
     )
+
+
+async def cmd_cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if context.user_data.pop("editando_monto", None):
+        await update.message.reply_text("Listo, dejé el monto como estaba.")
+    else:
+        await update.message.reply_text("No había nada que cancelar.")
+
+
+async def _aplicar_monto(update: Update, context: ContextTypes.DEFAULT_TYPE, texto: str) -> bool:
+    """Si el usuario está corrigiendo un monto, lo aplica. Devuelve True si consumió el mensaje."""
+    s: Settings = context.bot_data["settings"]
+    edicion = context.user_data.get("editando_monto")
+    if not edicion:
+        return False
+    if datetime.now(s.tz) - edicion["desde"] > EDICION_EXPIRA:
+        context.user_data.pop("editando_monto", None)
+        return False
+
+    nuevo = parse_monto(texto)
+    if nuevo is None:
+        # No era un monto: cancelamos la edición y el mensaje se procesa como un gasto normal.
+        context.user_data.pop("editando_monto", None)
+        await update.message.reply_text("(Cancelé la corrección del monto: eso no parece un monto.)")
+        return False
+
+    context.user_data.pop("editando_monto", None)
+    gid = edicion["gid"]
+    hoja: HojaGastos = context.bot_data["hoja"]
+    resultado = await asyncio.to_thread(hoja.actualizar_monto, gid, nuevo)
+    if resultado is None:
+        await update.message.reply_text("No encontré ese gasto en la hoja (¿lo borraste?).")
+        return True
+    descripcion, anterior_txt = resultado
+
+    cache: dict[str, Gasto] = context.bot_data["gastos"]
+    g = cache.get(gid)
+    if g is not None:
+        anterior = format_cop(g.monto)
+        g = replace(g, monto=nuevo)
+        cache[gid] = g
+        texto_nuevo = texto_gasto(g, s.umbral_confianza)
+    else:
+        anterior = anterior_txt
+        texto_nuevo = f"✅ {format_cop(nuevo)} · {descripcion}"
+    await _seguro(context.bot.edit_message_text(
+        texto_nuevo, chat_id=edicion["chat_id"], message_id=edicion["message_id"],
+        reply_markup=teclado_gasto(gid)))
+    await update.message.reply_text(f"✅ Monto actualizado: {descripcion}\n{anterior} → {format_cop(nuevo)}")
+    return True
 
 
 # --- Mensajes de texto -------------------------------------------------------
@@ -107,6 +161,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     texto = update.message.text.strip()
+    if await _aplicar_monto(update, context, texto):
+        return
     if len(texto) > MAX_LARGO_MENSAJE:
         await update.message.reply_text(
             f"El mensaje es muy largo (máx. {MAX_LARGO_MENSAJE} caracteres). Envía los gastos en mensajes más cortos."
@@ -196,6 +252,19 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     elif accion == "back":
         await _seguro(q.edit_message_reply_markup(teclado_gasto(gid)))
 
+    elif accion == "amt":
+        context.user_data["editando_monto"] = {
+            "gid": gid,
+            "chat_id": q.message.chat_id,
+            "message_id": q.message.message_id,
+            "desde": datetime.now(s.tz),
+        }
+        primera_linea = (q.message.text or "").splitlines()[0].lstrip("✅ ").strip()
+        await q.message.reply_text(
+            f"💲 Escribe el monto correcto para:\n{primera_linea}\n\n"
+            "Ej.: 13.500, 13500 o 13 mil. /cancelar para dejarlo igual."
+        )
+
     elif accion == "cat":
         nueva = s.categorias[int(resto[0])]
         resultado = await asyncio.to_thread(hoja.actualizar_categoria, gid, nueva)
@@ -238,6 +307,7 @@ async def post_init(app: Application) -> None:
         BotCommand("start", "Iniciar / ver mi ID"),
         BotCommand("categorias", "Ver categorías"),
         BotCommand("ayuda", "Cómo escribir los gastos"),
+        BotCommand("cancelar", "Cancelar la corrección de un monto"),
     ])
 
 
@@ -255,6 +325,7 @@ def build_app(s: Settings, hoja: HojaGastos, clasificador: Clasificador) -> Appl
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("categorias", cmd_categorias))
     app.add_handler(CommandHandler("ayuda", cmd_ayuda))
+    app.add_handler(CommandHandler("cancelar", cmd_cancelar))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_error_handler(on_error)

@@ -105,3 +105,39 @@ def unificar_si_un_monto(mensaje: str, gastos: list[Gasto]) -> list[Gasto]:
             partes.append(g.descripcion)
     return [replace(primero, descripcion=" + ".join(partes)[:80],
                     confianza=min(primero.confianza, 0.6))]
+
+
+_MONTO = re.compile(
+    r"^\$?\s*(\d+(?:[.,]\d+)*)\s*"
+    r"(k|mil|lucas?|palos?|mill[oó]n|millones|m)?\s*$"
+)
+_MULTIPLICADOR = {"k": 1_000, "mil": 1_000, "luca": 1_000, "lucas": 1_000,
+                  "palo": 1_000_000, "palos": 1_000_000, "millon": 1_000_000,
+                  "millón": 1_000_000, "millones": 1_000_000, "m": 1_000_000}
+
+
+def parse_monto(texto: str) -> int | None:
+    """Convierte un monto escrito a mano en pesos enteros, sin usar el modelo.
+
+    «13500», «13.500», «$13.500», «13,5 mil», «13.5k», «95 lucas», «1.2 palos», «13» (= 13.000).
+    Devuelve None si el texto no es solo un monto.
+    """
+    m = _MONTO.match(texto.strip().lower())
+    if not m:
+        return None
+    numero, unidad = m.group(1), m.group(2)
+    if re.fullmatch(r"\d{1,3}(\.\d{3})+", numero):      # 13.500 / 1.200.000 -> miles con punto
+        valor = float(numero.replace(".", ""))
+    elif re.fullmatch(r"\d{1,3}(,\d{3})+", numero) and not unidad:  # 13,500 -> miles con coma
+        valor = float(numero.replace(",", ""))
+    else:                                                 # 13,5 / 1.2 -> decimal
+        try:
+            valor = float(numero.replace(",", "."))
+        except ValueError:
+            return None
+    if unidad:
+        valor *= _MULTIPLICADOR[unidad]
+    elif valor < 1000:                                    # «13» casi siempre significa 13 mil
+        valor *= 1_000
+    monto = int(round(valor))
+    return monto if monto > 0 else None

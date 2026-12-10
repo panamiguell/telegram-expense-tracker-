@@ -20,6 +20,7 @@ ENCABEZADOS_CORRECCIONES = ["Fecha", "Descripción", "Categoría modelo", "Categ
 
 COL_CATEGORIA = ENCABEZADOS_GASTOS.index("Categoría") + 1
 COL_DESCRIPCION = ENCABEZADOS_GASTOS.index("Descripción") + 1
+COL_MONTO = ENCABEZADOS_GASTOS.index("Monto") + 1
 COL_MENSAJE_ID = ENCABEZADOS_GASTOS.index("Mensaje ID") + 1
 
 
@@ -88,6 +89,17 @@ class HojaGastos:
         descripcion = valores[COL_DESCRIPCION - 1] if len(valores) >= COL_DESCRIPCION else ""
         anterior = valores[COL_CATEGORIA - 1] if len(valores) >= COL_CATEGORIA else ""
         self.gastos.update_cell(fila, COL_CATEGORIA, nueva)
+        return descripcion, anterior
+
+    def actualizar_monto(self, gasto_id: str, nuevo: int) -> tuple[str, str] | None:
+        """Cambia el monto. Devuelve (descripción, monto anterior como texto) o None si no existe."""
+        fila = self._fila_de(gasto_id)
+        if fila is None:
+            return None
+        valores = self.gastos.row_values(fila)
+        descripcion = valores[COL_DESCRIPCION - 1] if len(valores) >= COL_DESCRIPCION else ""
+        anterior = valores[COL_MONTO - 1] if len(valores) >= COL_MONTO else ""
+        self.gastos.update_cell(fila, COL_MONTO, nuevo)
         return descripcion, anterior
 
     def borrar(self, gasto_id: str) -> bool:

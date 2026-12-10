@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import CATEGORIAS, Settings  # noqa: E402
 from llm import Clasificador, construir_system_prompt  # noqa: E402
-from models import Gasto, format_cop, format_fecha, sanitize_cell, unificar_si_un_monto  # noqa: E402
+from models import Gasto, format_cop, format_fecha, parse_monto, sanitize_cell, unificar_si_un_monto  # noqa: E402
 
 TZ = ZoneInfo("America/Bogota")
 HOY = date(2026, 12, 1)
@@ -102,7 +102,7 @@ def _hoja_falsa():
 def test_build_app_registra_handlers():
     import bot
     app = bot.build_app(_settings(), _hoja_falsa(), MagicMock())
-    assert len(app.handlers[0]) == 5
+    assert len(app.handlers[0]) == 6
     assert app.bot_data["correcciones"] == []
 
 
@@ -110,7 +110,9 @@ def _contexto(hoja, clasificador, s):
     ctx = MagicMock()
     ctx.bot_data = {"settings": s, "hoja": hoja, "clasificador": clasificador,
                     "correcciones": [], "gastos": {}}
+    ctx.user_data = {}
     ctx.bot.send_chat_action = AsyncMock()
+    ctx.bot.edit_message_text = AsyncMock()
     return ctx
 
 
@@ -273,3 +275,79 @@ def test_responde_el_clic_antes_de_ir_a_sheets():
     upd = SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=42))
     asyncio.run(bot.on_callback(upd, _contexto(hoja, MagicMock(), _settings())))
     assert orden == ["answer", "sheets"]
+
+
+
+@pytest.mark.parametrize("texto,esperado", [
+    ("13500", 13500), ("13.500", 13500), ("$13.500", 13500), ("$ 13.500", 13500),
+    ("13 mil", 13000), ("13,5 mil", 13500), ("13.5k", 13500), ("95 lucas", 95000),
+    ("1.2 palos", 1200000), ("1.200.000", 1200000), ("13", 13000), ("13,500", 13500),
+    ("almuerzo 25 mil", None), ("hola", None), ("0", None),
+])
+def test_parse_monto(texto, esperado):
+    assert parse_monto(texto) == esperado
+
+
+def test_flujo_cambiar_monto():
+    import bot
+    hoja = _hoja_falsa()
+    hoja.actualizar_monto.return_value = ("Ropa", "135000")
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock()
+    s = _settings()
+    ctx = _contexto(hoja, clasificador, s)
+    g = Gasto(fecha=HOY, monto=135000, descripcion="Ropa", categoria="Ropa y cuidado personal",
+              confianza=0.9, id="abcd1234")
+    ctx.bot_data["gastos"][g.id] = g
+
+    # 1) Clic en «Cambiar monto»
+    q = MagicMock()
+    q.data = f"amt:{g.id}"
+    q.answer = AsyncMock()
+    q.message.text = "✅ $135.000 · Ropa\n📁 Ropa y cuidado personal\n📅 1 dic 2026"
+    q.message.chat_id, q.message.message_id = 1, 500
+    q.message.reply_text = AsyncMock()
+    asyncio.run(bot.on_callback(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=42)), ctx))
+    assert ctx.user_data["editando_monto"]["gid"] == g.id
+    assert "monto correcto" in q.message.reply_text.call_args.args[0]
+
+    # 2) El usuario escribe el monto: se actualiza la hoja, NO se llama al modelo
+    upd = _update("13.500")
+    asyncio.run(bot.on_text(upd, ctx))
+    hoja.actualizar_monto.assert_called_once_with(g.id, 13500)
+    clasificador.extraer.assert_not_called()
+    hoja.registrar.assert_not_called()
+    assert ctx.bot_data["gastos"][g.id].monto == 13500
+    assert "editando_monto" not in ctx.user_data
+    editado = ctx.bot.edit_message_text.call_args
+    assert "$13.500" in editado.args[0] and editado.kwargs["message_id"] == 500
+    assert "$135.000 → $13.500" in upd.message.reply_text.call_args.args[0]
+
+
+def test_si_no_es_monto_se_procesa_como_gasto():
+    import bot
+    hoja = _hoja_falsa()
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock(return_value=[_g("Almuerzo", 25000)])
+    s = _settings()
+    ctx = _contexto(hoja, clasificador, s)
+    ctx.user_data["editando_monto"] = {"gid": "x", "chat_id": 1, "message_id": 5, "desde": datetime.now(TZ)}
+    asyncio.run(bot.on_text(_update("almuerzo 25 mil"), ctx))
+    hoja.actualizar_monto.assert_not_called()
+    clasificador.extraer.assert_called_once()
+    hoja.registrar.assert_called_once()
+    assert "editando_monto" not in ctx.user_data
+
+
+def test_edicion_vencida_se_ignora():
+    import bot
+    from datetime import timedelta
+    hoja = _hoja_falsa()
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock(return_value=[])
+    ctx = _contexto(hoja, clasificador, _settings())
+    ctx.user_data["editando_monto"] = {"gid": "x", "chat_id": 1, "message_id": 5,
+                                       "desde": datetime.now(TZ) - timedelta(minutes=30)}
+    asyncio.run(bot.on_text(_update("13500"), ctx))
+    hoja.actualizar_monto.assert_not_called()
+    clasificador.extraer.assert_called_once()
