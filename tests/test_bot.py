@@ -102,7 +102,7 @@ def _hoja_falsa():
 def test_build_app_registra_handlers():
     import bot
     app = bot.build_app(_settings(), _hoja_falsa(), MagicMock())
-    assert len(app.handlers[0]) == 6
+    assert len(app.handlers[0]) == 7
     assert app.bot_data["correcciones"] == []
 
 
@@ -351,3 +351,34 @@ def test_edicion_vencida_se_ignora():
     asyncio.run(bot.on_text(_update("13500"), ctx))
     hoja.actualizar_monto.assert_not_called()
     clasificador.extraer.assert_called_once()
+
+
+
+def test_mensaje_editado_no_rompe_ni_registra():
+    """Regresión: editar un mensaje llegaba a on_text con update.message = None."""
+    import bot
+    from telegram import Chat, Message, Update as TgUpdate, User
+    from telegram.ext import MessageHandler
+    app = bot.build_app(_settings(), _hoja_falsa(), MagicMock())
+    editado = TgUpdate(1, edited_message=Message(
+        5, datetime(2026, 12, 20, tzinfo=TZ), Chat(1, "private"),
+        from_user=User(42, "Miguel", False), text="almuerzo 25 mil"))
+    nuevo = TgUpdate(2, message=Message(
+        6, datetime(2026, 12, 20, tzinfo=TZ), Chat(1, "private"),
+        from_user=User(42, "Miguel", False), text="almuerzo 25 mil"))
+    manejadores = [h for h in app.handlers[0] if isinstance(h, MessageHandler)]
+    para_editado = [h.callback.__name__ for h in manejadores if h.check_update(editado)]
+    para_nuevo = [h.callback.__name__ for h in manejadores if h.check_update(nuevo)]
+    assert para_editado == ["on_editado"]
+    assert para_nuevo == ["on_text"]
+
+
+def test_on_editado_responde_sin_registrar():
+    import bot
+    hoja = _hoja_falsa()
+    msg = MagicMock()
+    msg.reply_text = AsyncMock()
+    upd = SimpleNamespace(message=None, edited_message=msg, effective_user=SimpleNamespace(id=42))
+    asyncio.run(bot.on_editado(upd, _contexto(hoja, MagicMock(), _settings())))
+    hoja.registrar.assert_not_called()
+    assert "editaste" in msg.reply_text.call_args.args[0]

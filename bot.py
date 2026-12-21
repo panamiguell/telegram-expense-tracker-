@@ -218,6 +218,18 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(texto_gasto(g, s.umbral_confianza), reply_markup=teclado_gasto(g.id))
 
 
+async def on_editado(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Editar un mensaje en Telegram no cambia lo que ya se registró: lo avisamos."""
+    s: Settings = context.bot_data["settings"]
+    if not autorizado(update, s):
+        return
+    await _seguro(update.edited_message.reply_text(
+        "✏️ Vi que editaste este mensaje, pero las ediciones no cambian lo que ya registré.\n"
+        "Para corregir, usa los botones del gasto (💲 Cambiar monto, ✏️ Cambiar categoría o 🗑️ Borrar), "
+        "o borra el gasto y envíalo de nuevo."
+    ))
+
+
 # --- Botones -----------------------------------------------------------------
 
 async def _seguro(coro) -> None:
@@ -322,11 +334,14 @@ def build_app(s: Settings, hoja: HojaGastos, clasificador: Clasificador) -> Appl
         correcciones=hoja.cargar_correcciones(MAX_CORRECCIONES),
         gastos={},
     )
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("categorias", cmd_categorias))
-    app.add_handler(CommandHandler("ayuda", cmd_ayuda))
-    app.add_handler(CommandHandler("cancelar", cmd_cancelar))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    # Solo mensajes NUEVOS: las ediciones llegan como otro tipo de evento (update.message = None).
+    nuevos = filters.UpdateType.MESSAGE
+    app.add_handler(CommandHandler("start", cmd_start, filters=nuevos))
+    app.add_handler(CommandHandler("categorias", cmd_categorias, filters=nuevos))
+    app.add_handler(CommandHandler("ayuda", cmd_ayuda, filters=nuevos))
+    app.add_handler(CommandHandler("cancelar", cmd_cancelar, filters=nuevos))
+    app.add_handler(MessageHandler(nuevos & filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & filters.TEXT, on_editado))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_error_handler(on_error)
     return app
