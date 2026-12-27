@@ -445,8 +445,13 @@ def main() -> None:
     clasificador = Clasificador(s.anthropic_api_key, s.anthropic_model, CATEGORIAS, s.tz)
     app = build_app(s, hoja, clasificador)
 
-    logger.info("Bot iniciado. Ctrl+C para detener.")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    logger.info("Bot iniciado. Ctrl+C para detener (espera unos segundos a que cierre).")
+    try:
+        app.run_polling(allowed_updates=Update.ALL_TYPES)
+    except KeyboardInterrupt:
+        # Un segundo Ctrl+C mientras se cierra interrumpe el apagado ordenado: no es un error.
+        pass
+    logger.info("Bot detenido.")
 
 
 if __name__ == "__main__":
