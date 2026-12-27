@@ -102,7 +102,7 @@ def _hoja_falsa():
 def test_build_app_registra_handlers():
     import bot
     app = bot.build_app(_settings(), _hoja_falsa(), MagicMock())
-    assert len(app.handlers[0]) == 7
+    assert len(app.handlers[0]) == 8
     assert app.bot_data["correcciones"] == []
 
 

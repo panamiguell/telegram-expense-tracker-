@@ -27,6 +27,7 @@ from telegram.ext import (
 from config import CATEGORIAS, Settings
 from llm import Clasificador
 from models import Gasto, format_cop, format_fecha, parse_monto
+from reporte import calcular_resumen, etiqueta_corta, html_reporte, parse_mes, registros_desde_filas, texto_resumen
 from sheets import HojaGastos
 
 logger = logging.getLogger("gastos_bot")
@@ -98,8 +99,46 @@ async def cmd_ayuda(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Mándame un mensaje con el gasto y el monto. Acepto «25 mil», «25k», «25.000», "
         "«95 lucas», «1.2 palos», y fechas como «ayer», «antier» o «el sábado».\n\n"
         "Con los botones puedes cambiar la categoría, corregir el monto o borrar el registro. "
+        "Con /resumen te mando el resumen del mes con gráficas (también /resumen noviembre). "
         "Cuando corriges una categoría, la tengo en cuenta para la próxima vez."
     )
+
+
+async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/resumen [mes]: resumen del mes en el chat + reporte HTML interactivo adjunto."""
+    s: Settings = context.bot_data["settings"]
+    if not autorizado(update, s):
+        await update.message.reply_text("No autorizado. Usa /start para ver tu ID.")
+        return
+    ahora = datetime.now(s.tz)
+    periodo = parse_mes(" ".join(context.args or []), ahora.date())
+    if periodo is None:
+        await update.message.reply_text(
+            "No entendí el mes. Ejemplos: /resumen · /resumen noviembre · /resumen 2026-11 · /resumen anterior")
+        return
+
+    await context.bot.send_chat_action(update.effective_chat.id, ChatAction.UPLOAD_DOCUMENT)
+    hoja: HojaGastos = context.bot_data["hoja"]
+    try:
+        filas = await asyncio.to_thread(hoja.leer_gastos)
+    except Exception:
+        logger.exception("Error leyendo Google Sheets para el resumen")
+        await update.message.reply_text("😕 No pude leer la hoja de gastos. Intenta de nuevo en un momento.")
+        return
+
+    registros = registros_desde_filas(filas)
+    resumen = calcular_resumen(registros, *periodo, hoy=ahora.date())
+    if resumen is None:
+        meses = sorted({(r.fecha.year, r.fecha.month) for r in registros})
+        con_datos = ", ".join(etiqueta_corta(*m) for m in meses[-6:]) or "ninguno todavía"
+        await update.message.reply_text(f"No hay gastos registrados en ese mes. Meses con datos: {con_datos}.")
+        return
+
+    await update.message.reply_text(texto_resumen(resumen))
+    contenido = html_reporte(resumen, ahora).encode("utf-8")
+    await update.message.reply_document(
+        document=contenido, filename=f"gastos-{resumen.anio}-{resumen.mes:02d}.html",
+        caption="Reporte interactivo: ábrelo en el navegador.")
 
 
 async def cmd_cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -319,6 +358,7 @@ async def post_init(app: Application) -> None:
         BotCommand("start", "Iniciar / ver mi ID"),
         BotCommand("categorias", "Ver categorías"),
         BotCommand("ayuda", "Cómo escribir los gastos"),
+        BotCommand("resumen", "Resumen del mes con gráficas (ej. /resumen noviembre)"),
         BotCommand("cancelar", "Cancelar la corrección de un monto"),
     ])
 
@@ -340,6 +380,7 @@ def build_app(s: Settings, hoja: HojaGastos, clasificador: Clasificador) -> Appl
     app.add_handler(CommandHandler("categorias", cmd_categorias, filters=nuevos))
     app.add_handler(CommandHandler("ayuda", cmd_ayuda, filters=nuevos))
     app.add_handler(CommandHandler("cancelar", cmd_cancelar, filters=nuevos))
+    app.add_handler(CommandHandler("resumen", cmd_resumen, filters=nuevos))
     app.add_handler(MessageHandler(nuevos & filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & filters.TEXT, on_editado))
     app.add_handler(CallbackQueryHandler(on_callback))

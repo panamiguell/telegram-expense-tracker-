@@ -13,6 +13,8 @@ Bot:  ✅ $18.000 · Taxi          📁 Transporte     📅 30 nov 2026   [✏�
 - Si el modelo no está seguro de la categoría, la marca con ⚠️.
 - Cuando corriges una categoría con el botón, la corrección queda en la pestaña **Correcciones** y el modelo la usa como ejemplo en los siguientes mensajes. Así aprende tus criterios sin fine-tuning.
 - Solo responde a los IDs de Telegram que autorices.
+- **`/resumen`** envía el resumen del mes en el chat y un reporte HTML interactivo (gráficas con zoom, comparación con meses anteriores, detalle por categoría). Acepta un mes: `/resumen noviembre`, `/resumen 2026-11`, `/resumen anterior`.
+- **💲 Cambiar monto** y **✏️ Cambiar categoría** corrigen un gasto ya registrado; `/cancelar` sale de la corrección.
 
 ## Archivos
 
@@ -22,6 +24,7 @@ Bot:  ✅ $18.000 · Taxi          📁 Transporte     📅 30 nov 2026   [✏�
 | `llm.py` | Prompt y llamada a Claude con salida estructurada |
 | `sheets.py` | Escritura y lectura en Google Sheets |
 | `models.py` | Validación del gasto y formatos |
+| `reporte.py` | Resumen mensual: cálculo, texto y reporte HTML |
 | `config.py` | **Categorías** (edítalas aquí) y variables de entorno |
 | `tests/` | Pruebas sin red (`python -m pytest -q tests`) |
 

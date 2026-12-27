@@ -109,6 +109,10 @@ class HojaGastos:
         self.gastos.delete_rows(fila)
         return True
 
+    def leer_gastos(self) -> list[dict]:
+        """Todas las filas de Gastos, con números y fechas sin formato (para el resumen)."""
+        return self.gastos.get_all_records(value_render_option="UNFORMATTED_VALUE")
+
     # --- Correcciones (memoria para el modelo) ------------------------------
 
     def registrar_correccion(self, descripcion: str, anterior: str, nueva: str, ahora: datetime) -> None:
