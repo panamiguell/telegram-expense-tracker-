@@ -21,6 +21,9 @@ CATEGORIAS: dict[str, str] = {
     "Vehículo": "gasolina, peajes, parqueadero, mantenimiento, lavado, SOAT, impuestos del carro",
     "Vivienda": "arriendo, administración, reparaciones, artículos y muebles para el hogar",
     "Servicios": "luz, agua, gas, internet, plan de celular",
+    "Deudas": "pagos de deudas: cuota o pago de tarjeta de crédito, cuotas de préstamos y créditos "
+              "(libre inversión, crédito del carro o de la moto), abonos y pagos a personas que "
+              "prestaron plata",
     "Salud": "salud de PERSONAS: droguería, medicamentos, citas médicas, medicina prepagada, "
              "odontología (lo de animales va en Mascotas)",
     "Mascotas": "veterinario, vacunas, medicamentos y desparasitantes para animales, concentrado, "
