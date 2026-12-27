@@ -221,6 +221,32 @@ def calcular_resumen(registros: list[Registro], anio: int, mes: int, hoy: date) 
     )
 
 
+# --- Tabla para la pestaña «Resumen» de Google Sheets -----------------------------
+
+def tabla_resumen(registros: list[Registro], orden_categorias: Iterable[str]) -> list[list[Any]]:
+    """Categorías en filas × meses en columnas, con promedio mensual y fila de totales.
+
+    Las categorías siguen el orden de config.CATEGORIAS; las que no estén ahí van al final.
+    """
+    por_mes: dict[tuple[int, int], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for r in registros:
+        por_mes[(r.fecha.year, r.fecha.month)][r.categoria] += r.monto
+    meses = sorted(por_mes)
+    con_datos = {c for m in meses for c in por_mes[m]}
+    orden = [c for c in orden_categorias if c in con_datos]
+    orden += sorted(con_datos - set(orden))
+
+    encabezado = ["Categoría", *[f"{MESES_LARGOS[m - 1][:3].capitalize()} {a}" for a, m in meses],
+                  "Promedio mensual"]
+    filas: list[list[Any]] = [encabezado]
+    for c in orden:
+        valores = [por_mes[m].get(c, 0) for m in meses]
+        filas.append([c, *valores, round(sum(valores) / len(meses)) if meses else 0])
+    totales = [sum(por_mes[m].values()) for m in meses]
+    filas.append(["Total", *totales, round(sum(totales) / len(meses)) if meses else 0])
+    return filas
+
+
 # --- Texto para Telegram -------------------------------------------------------------
 
 def _pct(x: float) -> str:

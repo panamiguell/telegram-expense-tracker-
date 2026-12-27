@@ -4,14 +4,19 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
+from collections.abc import Iterable
+
 import gspread
+from gspread.utils import rowcol_to_a1
 
 from models import Gasto, sanitize_cell
+from reporte import registros_desde_filas, tabla_resumen
 
 logger = logging.getLogger(__name__)
 
 HOJA_GASTOS = "Gastos"
 HOJA_CORRECCIONES = "Correcciones"
+HOJA_RESUMEN = "Resumen"
 
 ENCABEZADOS_GASTOS = ["ID", "Registrado", "Fecha", "Monto", "Descripción",
                       "Categoría", "Confianza", "Mensaje original", "Registrado por",
@@ -112,6 +117,41 @@ class HojaGastos:
     def leer_gastos(self) -> list[dict]:
         """Todas las filas de Gastos, con números y fechas sin formato (para el resumen)."""
         return self.gastos.get_all_records(value_render_option="UNFORMATTED_VALUE")
+
+    # --- Resumen por categoría y mes ----------------------------------------------
+
+    def escribir_resumen(self, tabla: list[list], ahora: datetime) -> None:
+        """Reescribe la pestaña Resumen con la tabla dada (categorías × meses)."""
+        try:
+            ws = self._libro.worksheet(HOJA_RESUMEN)
+        except gspread.WorksheetNotFound:
+            ws = self._libro.add_worksheet(title=HOJA_RESUMEN, rows=30, cols=10)
+            logger.info("Pestaña '%s' creada", HOJA_RESUMEN)
+
+        n_filas, n_cols = len(tabla), len(tabla[0])
+        pie = [[f"Actualizado automáticamente por el bot: {ahora.strftime('%Y-%m-%d %H:%M')}. "
+                "No lo edites a mano: se regenera desde la pestaña Gastos."]]
+        ws.clear()
+        ws.resize(rows=n_filas + 3, cols=max(n_cols, 2))
+        ws.update(range_name="A1", values=tabla, value_input_option="RAW")
+        ws.update(range_name=f"A{n_filas + 2}", values=pie, value_input_option="RAW")
+        ultima = rowcol_to_a1(n_filas, n_cols)
+        ws.batch_format([
+            # clear() no borra formatos: primero se reinician para no dejar negrillas viejas
+            {"range": f"A1:{rowcol_to_a1(n_filas + 3, max(n_cols, 2))}",
+             "format": {"textFormat": {"bold": False, "italic": False}}},
+            {"range": f"B2:{ultima}",
+             "format": {"numberFormat": {"type": "CURRENCY", "pattern": "$#,##0"}}},
+            {"range": f"A1:{rowcol_to_a1(1, n_cols)}", "format": {"textFormat": {"bold": True}}},
+            {"range": f"A{n_filas}:{ultima}", "format": {"textFormat": {"bold": True}}},
+            {"range": f"A{n_filas + 2}", "format": {"textFormat": {"italic": True}}},
+        ])
+        ws.freeze(rows=1, cols=1)
+
+    def refrescar_resumen(self, orden_categorias: Iterable[str], ahora: datetime) -> None:
+        """Lee Gastos y regenera la pestaña Resumen."""
+        registros = registros_desde_filas(self.leer_gastos())
+        self.escribir_resumen(tabla_resumen(registros, orden_categorias), ahora)
 
     # --- Correcciones (memoria para el modelo) ------------------------------
 

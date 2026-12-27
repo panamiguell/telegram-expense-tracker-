@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -27,7 +28,8 @@ from telegram.ext import (
 from config import CATEGORIAS, Settings
 from llm import Clasificador
 from models import Gasto, format_cop, format_fecha, parse_monto
-from reporte import calcular_resumen, etiqueta_corta, html_reporte, parse_mes, registros_desde_filas, texto_resumen
+from reporte import (calcular_resumen, etiqueta_corta, html_reporte, parse_mes, registros_desde_filas,
+                     tabla_resumen, texto_resumen)
 from sheets import HojaGastos
 
 logger = logging.getLogger("gastos_bot")
@@ -36,6 +38,34 @@ MAX_CACHE = 500          # gastos recientes en memoria (para reescribir mensajes
 MAX_CORRECCIONES = 40    # correcciones que se pasan al modelo como ejemplos
 MAX_LARGO_MENSAJE = 500  # caracteres; acota el costo por mensaje
 EDICION_EXPIRA = timedelta(minutes=10)  # tiempo para escribir el monto corregido
+RESUMEN_DEMORA = 15.0   # segundos sin cambios antes de regenerar la pestaña Resumen
+
+
+# --- Pestaña Resumen en segundo plano ------------------------------------------
+
+def marcar_resumen_pendiente(bot_data: dict) -> None:
+    """Pide regenerar la pestaña Resumen. Varios cambios seguidos se agrupan en una sola escritura."""
+    bot_data["resumen_cambio"] = time.monotonic()
+    tarea = bot_data.get("tarea_resumen")
+    if tarea is None or tarea.done():
+        bot_data["tarea_resumen"] = asyncio.create_task(_trabajador_resumen(bot_data))
+
+
+async def _trabajador_resumen(bot_data: dict) -> None:
+    while True:
+        espera = bot_data["resumen_cambio"] + RESUMEN_DEMORA - time.monotonic()
+        if espera > 0:
+            await asyncio.sleep(espera)
+            continue
+        inicio = bot_data["resumen_cambio"]
+        s: Settings = bot_data["settings"]
+        try:
+            await asyncio.to_thread(bot_data["hoja"].refrescar_resumen, list(CATEGORIAS), datetime.now(s.tz))
+            logger.info("Pestaña Resumen actualizada")
+        except Exception:
+            logger.exception("No pude actualizar la pestaña Resumen")
+        if bot_data["resumen_cambio"] == inicio:   # no llegaron cambios mientras escribía
+            return
 
 
 # --- Helpers de presentación ---------------------------------------------
@@ -140,6 +170,12 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         document=contenido, filename=f"gastos-{resumen.anio}-{resumen.mes:02d}.html",
         caption="Reporte interactivo: ábrelo en el navegador.")
 
+    # Aprovechamos los datos ya leídos para dejar al día la pestaña Resumen.
+    try:
+        await asyncio.to_thread(hoja.escribir_resumen, tabla_resumen(registros, CATEGORIAS), ahora)
+    except Exception:
+        logger.exception("No pude actualizar la pestaña Resumen")
+
 
 async def cmd_cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if context.user_data.pop("editando_monto", None):
@@ -173,6 +209,7 @@ async def _aplicar_monto(update: Update, context: ContextTypes.DEFAULT_TYPE, tex
         await update.message.reply_text("No encontré ese gasto en la hoja (¿lo borraste?).")
         return True
     descripcion, anterior_txt = resultado
+    marcar_resumen_pendiente(context.bot_data)
 
     cache: dict[str, Gasto] = context.bot_data["gastos"]
     g = cache.get(gid)
@@ -241,6 +278,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         usuario = update.effective_user.first_name or str(update.effective_user.id)
         await asyncio.to_thread(hoja.registrar, gastos, texto, enviado, usuario, mensaje_id)
+        marcar_resumen_pendiente(context.bot_data)
     except Exception:
         logger.exception("Error escribiendo en Google Sheets")
         resumen = ", ".join(f"{g.descripcion} {format_cop(g.monto)}" for g in gastos)
@@ -324,6 +362,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"{q.message.text}\n\n⚠️ No encontré este gasto en la hoja (¿lo borraste?)."))
             return
         descripcion, anterior = resultado
+        marcar_resumen_pendiente(context.bot_data)
         if anterior and anterior != nueva:
             await asyncio.to_thread(hoja.registrar_correccion, descripcion, anterior, nueva, datetime.now(s.tz))
             correcciones: list[tuple[str, str]] = context.bot_data["correcciones"]
@@ -342,6 +381,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     elif accion == "del":
         ok = await asyncio.to_thread(hoja.borrar, gid)
         cache.pop(gid, None)
+        if ok:
+            marcar_resumen_pendiente(context.bot_data)
         primera_linea = (q.message.text or "").splitlines()[0].lstrip("✅ ").strip()
         if ok:
             await _seguro(q.edit_message_text(f"🗑️ Borrado: {primera_linea}"))
@@ -361,6 +402,7 @@ async def post_init(app: Application) -> None:
         BotCommand("resumen", "Resumen del mes con gráficas (ej. /resumen noviembre)"),
         BotCommand("cancelar", "Cancelar la corrección de un monto"),
     ])
+    marcar_resumen_pendiente(app.bot_data)   # crea/actualiza la pestaña Resumen al arrancar
 
 
 # --- Main --------------------------------------------------------------------

@@ -130,3 +130,77 @@ def test_cmd_resumen_mes_invalido():
     asyncio.run(bot.cmd_resumen(upd, ctx))
     assert "No entendí el mes" in msg.reply_text.call_args.args[0]
     hoja.leer_gastos.assert_not_called()
+
+
+# --- Pestaña Resumen ------------------------------------------------------------
+
+def test_tabla_resumen():
+    from config import CATEGORIAS
+    from reporte import tabla_resumen
+    t = tabla_resumen(registros_desde_filas(_filas()), CATEGORIAS)
+    assert t[0] == ["Categoría", "Nov 2026", "Dic 2026", "Promedio mensual"]
+    # orden de config.CATEGORIAS: Mercado va antes que Mascotas
+    assert t[1] == ["Mercado", 100000, 120000, 110000]
+    assert t[2] == ["Mascotas", 50000, 80000, 65000]
+    assert t[-1] == ["Total", 150000, 200000, 175000]
+
+
+def test_tabla_resumen_categoria_fuera_de_config_va_al_final():
+    from reporte import tabla_resumen
+    filas = _filas() + [{"Fecha": "2026-12-05", "Monto": 7000, "Categoría": "Inventada",
+                         "Descripción": "x", "Registrado por": "M"}]
+    t = tabla_resumen(registros_desde_filas(filas), ["Mascotas", "Mercado"])
+    assert [f[0] for f in t[1:-1]] == ["Mascotas", "Mercado", "Inventada"]
+
+
+def test_escribir_resumen():
+    from sheets import HojaGastos
+    ws = MagicMock()
+    libro = MagicMock()
+    libro.worksheet.return_value = ws
+    hoja = HojaGastos.__new__(HojaGastos)
+    hoja._libro = libro
+    tabla = [["Categoría", "Nov 2026", "Promedio mensual"], ["Mercado", 1, 1], ["Total", 1, 1]]
+    hoja.escribir_resumen(tabla, datetime(2026, 12, 27, 9, 0))
+    ws.clear.assert_called_once()
+    ws.resize.assert_called_once_with(rows=6, cols=3)
+    primera = ws.update.call_args_list[0].kwargs
+    assert primera == {"range_name": "A1", "values": tabla, "value_input_option": "RAW"}
+    formatos = ws.batch_format.call_args.args[0]
+    assert formatos[0]["range"] == "A1:C6"            # reinicio de formato
+    assert formatos[1]["range"] == "B2:C3"            # moneda en los valores
+    ws.freeze.assert_called_once_with(rows=1, cols=1)
+
+
+def test_resumen_agrupa_varios_cambios_en_una_escritura(monkeypatch):
+    import bot
+    from test_bot import _hoja_falsa, _settings
+    monkeypatch.setattr(bot, "RESUMEN_DEMORA", 0.05)
+    hoja = _hoja_falsa()
+    bot_data = {"settings": _settings(), "hoja": hoja}
+
+    async def escenario():
+        for _ in range(3):
+            bot.marcar_resumen_pendiente(bot_data)
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+
+    asyncio.run(escenario())
+    assert hoja.refrescar_resumen.call_count == 1
+
+
+def test_registrar_gasto_programa_el_resumen():
+    import bot
+    from test_bot import _contexto, _g, _hoja_falsa, _settings, _update
+    hoja = _hoja_falsa()
+    clasificador = MagicMock()
+    clasificador.extraer = AsyncMock(return_value=[_g("Almuerzo", 25000)])
+    ctx = _contexto(hoja, clasificador, _settings())
+
+    async def escenario():
+        await bot.on_text(_update("almuerzo 25 mil"), ctx)
+        tarea = ctx.bot_data.get("tarea_resumen")
+        assert tarea is not None
+        tarea.cancel()
+
+    asyncio.run(escenario())

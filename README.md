@@ -15,6 +15,7 @@ Bot:  ✅ $18.000 · Taxi          📁 Transporte     📅 30 nov 2026   [✏�
 - Solo responde a los IDs de Telegram que autorices.
 - **`/resumen`** envía el resumen del mes en el chat y un reporte HTML interactivo (gráficas con zoom, comparación con meses anteriores, detalle por categoría). Acepta un mes: `/resumen noviembre`, `/resumen 2026-11`, `/resumen anterior`.
 - **💲 Cambiar monto** y **✏️ Cambiar categoría** corrigen un gasto ya registrado; `/cancelar` sale de la corrección.
+- La pestaña **Resumen** del Sheet muestra el gasto por categoría (filas) y mes (columnas), con promedio mensual y totales. El bot la regenera sola desde **Gastos** unos segundos después de cada cambio, al arrancar y con cada `/resumen`. No la edites a mano.
 
 ## Archivos
 
